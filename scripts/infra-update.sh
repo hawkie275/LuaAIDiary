@@ -172,6 +172,20 @@ stop_clean() {
     docker stop --time 120 "$1" >/dev/null
     docker inspect "$1" | jq -e '.[0].State | .ExitCode==0 and .OOMKilled==false' >/dev/null || die "unclean stop: $1"
 }
+release_image_holds() {
+    # Release only this journal's temporary tags after successful publication.
+    # Never remove by image ID, which may still serve the active installation.
+    [[ $(jq -r .phase "$STATE/transaction.json") == complete ]] || return 0
+    local tag expected actual
+    while IFS=$'\t' read -r tag expected; do
+        actual=$(docker image inspect "$tag" --format '{{.Id}}' 2>/dev/null) || continue
+        if [[ $actual != "$expected" ]]; then
+            log "temporary tag changed; leaving untouched: $tag"
+            continue
+        fi
+        docker image rm "$tag" >/dev/null || log "could not release temporary tag: $tag (manual review required)"
+    done < <(jq -r '(.temporary_image_tags // {}) | to_entries[] | [.key,.value] | @tsv' "$STATE/transaction.json")
+}
 recover() {
     # Explicit operator action ONLY before the publication boundary; never automatic.
     local journal=$STATE/transaction.json current old name id tx
@@ -201,6 +215,7 @@ recover() {
     compose up -d --no-deps --no-build --pull never --wait web
     cp "$journal" "$(jq -r .backup "$journal")/recovery.json"
     phase complete
+    release_image_holds
     log 'old installation recovered; all target/backup volumes retained'
 }
 
@@ -307,10 +322,14 @@ main() {
     [[ ! -f $STATE/active.json ]] || cp "$STATE/active.json" "$BACKUP/previous.json"
     cp "$STATE/transaction.json" "$BACKUP/prepared.json"
     config_identity <<< "$config" > "$BACKUP/config-identity.json"
-    # Keep old image IDs addressable after Compose replaces their containers.
+    # Persist ownership before tagging. Incomplete transactions retain holds
+    # for explicit recovery; successful update/recovery releases them.
+    jq --arg tx "$TX" '.temporary_image_tags=(.old | to_entries |
+        map(select(.value!=null) | {key:("luaaidiary-update:"+$tx+"-"+.key),value:.value.Image}) | from_entries)' \
+        "$STATE/transaction.json" | atomic "$STATE/transaction.json"
     for name in db valkey web; do
         image=$(jq -r --arg name "$name" '.[$name].Image // empty' <<< "$OLD")
-        [[ -z $image ]] || docker tag "$image" "luaaidiary-retained:$TX-$name"
+        [[ -z $image ]] || docker tag "$image" "luaaidiary-update:$TX-$name"
     done
     sync -f "$BACKUP"
     FENCING=yes
@@ -379,6 +398,7 @@ main() {
     phase publishing
     compose up -d --no-deps --no-build --pull never --wait web
     phase complete
+    release_image_holds
     cp "$STATE/transaction.json" "$BACKUP/transaction.json"
     for name in "${TEMPS[@]}"; do docker rm "$name" >/dev/null; done # never -v
     log "complete; retained backups and old volumes: $BACKUP"

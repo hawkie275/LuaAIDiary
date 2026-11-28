@@ -62,7 +62,31 @@ Docker socketへのアクセスはroot相当の権限です。専用の信頼で
 - state/backupは0700/0600で保護しますが**暗号化されません**。DB全データ、role password hash、
   inspectに含まれる環境変数が保存されます。暗号化ディスク、別媒体backup、容量監視が必要です。
   旧DB、旧Valkey、旧PGコピー、新DB、新Valkey、論理dumpが並存する容量を事前に確保してください。
-  自動prune/volume削除は禁止です。旧imageには保持用タグを付けますが `image prune -a` からは保護できません。
+  自動prune/volume削除は禁止です。旧imageは更新・明示復旧のためだけ一時タグで保持します（詳細は下記）。
+
+### コンテナ名とimageの保持方針
+
+- Compose自動名の末尾 `-1` はレプリカ番号です。固定名を外したことで付いていました。
+  単一インスタンス設計に合わせ、web/db/valkeyは `${COMPOSE_PROJECT_NAME}-web` / `-db` / `-valkey`
+  の明示名を使います。標準projectでは従来の `luaaidiary-web` 等に戻ります。
+  別projectは別名となり、同一projectの並行更新は既存のhost/state lockで拒否します。
+  複数レプリカや同一projectでのblue/greenは対象外です。別projectでも公開portは別途分離が必要です。
+- 既存コンテナは名前でなくComposeのproject/serviceラベルで発見し、通常の停止・切替で再作成します。
+  名前変更に伴う停止があるため、名前依存の外部監視等を確認してください。overrideの明示名は引き続き優先します。
+  未完了journalがある場合は、構成同一性の検査を通すため元のソース・設定で復旧または前進修復してから導入してください。
+  CDは指定releaseのCompose資材をarchiveするため、名前変更にはこの定義を含むreleaseが必要です。
+  更新スクリプトだけを差し替えても、過去releaseのCompose定義の名前は変わりません。
+- 新しい恒久保持タグ `luaaidiary-retained:*` は作成しません。代わりに更新前の実image IDへ
+  `luaaidiary-update:<transaction>-<service>` を付け、所有タグをjournalに保存します。
+  更新成功または明示復旧成功の `complete` 後だけ、今回のタグを名前指定・forceなしで解除します。
+  同じimageが現行稼働中でもコンテナや実image ID、他のタグは削除対象にしません。
+  タグの参照先が変わっていれば触らず、解除失敗は警告し、成功した公開を失敗扱いに戻しません。
+- 公開前の失敗では旧imageによる明示復旧を維持します。公開開始後の失敗では自動解除もrollbackもせず、
+  前進修復の判断まで一時タグを残します。SIGKILL等で完了直後に中断した場合もタグが残る可能性があり、個別確認が必要です。
+  未完了更新中に外部からpruneしないでください。一時タグでも `image prune -a` に対する保証はありません。
+- 過去の `luaaidiary-retained:*`、既存イメージ、DB/Valkey volume、旧コピー、backupは一括削除しません。
+  今回の変更だけでは既存のディスク使用量は減りません。旧世代imageの恒久的保護を今後増やさない変更です。
+  未使用imageの回収や過去タグ整理は稼働参照・復旧要否を確認する別作業です。
 
 ## 初回導入
 
@@ -99,13 +123,14 @@ Webはregistry digestを持つimageを利用します。独自Webのローカル
 1. lock取得、未完了journal検査、Compose/実コンテナ/対応範囲の検査。
 2. PostgreSQL・Valkey・Webを**すべて事前pull**、digestと実行バージョンを確認。実バージョンのdowngradeを拒否。
    CDではWebのOCI revisionと配備commitが一致することも必須。
-3. 永続journal、元のinspect、旧設定、旧image保持タグを記録。WebとDB/Valkeyの再起動policyを無効にしてWebを停止。
+3. 永続journal、元のinspect、旧設定、旧imageの一時保持タグを記録。WebとDB/Valkeyの再起動policyを無効にしてWebを停止。
 4. Valkey SAVE、全旧サービスの正常停止・restart無効を確認。停止済み旧DBをコピーし、networkなしの隔離したコピーを起動。
    対象版のclientを使ってglobalsとアプリDBの論理backupを保存。旧本体volumeは書き換えません。
 5. 空の別DB volumeを対象版で初期化し復元。init SQLは使わず、復元検証後に既存migration runnerを対象版clientで実行。
    Web内のAlpine版pg clientには依存しません。SQLエラーは更新全体へ伝播します。
 6. コピーしたValkeyを対象版で起動確認。隔離コンテナを正常停止し、固定設定を原子的に置換。
 7. DB/Valkeyをhealth確認付きで起動。**publishingを永続化してから**Webを起動し、completeを保存。
+   今回の旧image一時タグだけを解除します。旧volumeとbackupの保持方針は変えません。
    Web起動後のアプリ機能確認は別途必要です。Dockerの起動成功を全機能の正常性とはみなしません。
 
 ## 失敗・中断・復旧

@@ -60,4 +60,10 @@ config_identity < "$tmp/resolved.json" > "$tmp/identity.json"
 jq '.services.web.environment.APP_VERSION="0.7.3"' "$tmp/resolved.json" | config_identity > "$tmp/old-identity.json"
 cmp "$tmp/identity.json" "$tmp/old-identity.json"
 ok 'recovery identity ignores managed version but retains user settings'
+for project in luaaidiary isolated-other; do
+    docker compose -p "$project" --env-file /dev/null -f "$ROOT/docker-compose.yml" config --format json > "$tmp/names.json"
+    jq -e --arg project "$project" 'all(.services | to_entries[];
+        .value.container_name==($project+"-"+.key))' "$tmp/names.json" >/dev/null
+done
+ok 'explicit service names preserve standard names and isolate different projects'
 echo "PASS $count unit checks"

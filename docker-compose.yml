@@ -4,6 +4,7 @@ x-infra:
 
 services:
   web:
+    container_name: ${COMPOSE_PROJECT_NAME:-luaaidiary}-web
     image: ${WEB_IMAGE:-ghcr.io/hawkie275/luaaidiary:latest}
     build:
       context: .
@@ -30,6 +31,7 @@ services:
     restart: unless-stopped
 
   db:
+    container_name: ${COMPOSE_PROJECT_NAME:-luaaidiary}-db
     image: ${PG_IMAGE:?Use make infra-update or make setup; runtime must be pinned}
     environment:
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
@@ -48,6 +50,7 @@ services:
       retries: 5
 
   valkey:
+    container_name: ${COMPOSE_PROJECT_NAME:-luaaidiary}-valkey
     image: ${VALKEY_IMAGE:?Use make infra-update or make setup; runtime must be pinned}
     volumes:
       - redis_data:/data
