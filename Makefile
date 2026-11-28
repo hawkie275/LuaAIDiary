@@ -16,6 +16,7 @@ infra-recover:
 
 test-infra:
 	bash tests/infra/test_unit.sh
+	bash tests/infra/test_image_holds.sh
 	bash tests/infra/test_deploy.sh
 
 test-infra-docker:

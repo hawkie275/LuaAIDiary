@@ -47,9 +47,13 @@ old_vk=$(jq -r .VALKEY_VOLUME "$INFRA_STATE_DIR/active.json")
 # Adoption must discover mounts/PGDATA from containers, without an active pin.
 cat > "$WORK/legacy.yml" <<'EOF'
 services:
+  web:
+    container_name: ${COMPOSE_PROJECT_NAME}-web-1
   db:
+    container_name: ${COMPOSE_PROJECT_NAME}-db-1
     ports: ["127.0.0.1::5432"]
   valkey:
+    container_name: ${COMPOSE_PROJECT_NAME}-valkey-1
     ports: ["127.0.0.1::6379"]
 EOF
 export PG_IMAGE VALKEY_IMAGE WEB_IMAGE PG_VOLUME VALKEY_VOLUME PG_DATA
@@ -73,6 +77,13 @@ docker run -d --name "$COMPOSE_PROJECT_NAME-peer" --network "$network" nginx:alp
 sed -i 's/POSTGRES_DESIRED_VERSION=18/POSTGRES_DESIRED_VERSION=19/; s/VALKEY_DESIRED_VERSION=9.0.0/VALKEY_DESIRED_VERSION=latest/' "$INFRA_ENV_FILE"
 update
 assert_private
+for name in web db valkey; do
+    [[ $(docker inspect "$COMPOSE_PROJECT_NAME-$name" --format '{{.State.Running}}') == true ]]
+done
+jq -e '.temporary_image_tags | length==3' "$INFRA_STATE_DIR/transaction.json" >/dev/null
+while read -r tag; do
+    ! docker image inspect "$tag" >/dev/null 2>&1
+done < <(jq -r '.temporary_image_tags | keys[]' "$INFRA_STATE_DIR/transaction.json")
 [[ $(psql_fixture 'SHOW server_version') == 19.* ]]
 [[ $(psql_fixture 'SELECT payload FROM retained') == preserved ]]
 [[ $(psql_fixture "SELECT nextval('retained_id_seq')") == 101 ]]
@@ -83,4 +94,17 @@ ttl=$(dc exec -T valkey valkey-cli TTL session:infra-test)
 [[ $ttl -gt 0 && $ttl -lt 3600 ]]
 docker volume inspect "$old_pg" "$old_vk" >/dev/null
 echo 'PASS major migration, roles/owner/sequence/migrations/session TTL/old volumes'
+# Repeat with unchanged images: releasing old holds must not affect active images.
+jq '{PG_IMAGE,VALKEY_IMAGE,WEB_IMAGE}' "$INFRA_STATE_DIR/active.json" > "$WORK/images.before"
+update
+jq '{PG_IMAGE,VALKEY_IMAGE,WEB_IMAGE}' "$INFRA_STATE_DIR/active.json" > "$WORK/images.after"
+cmp "$WORK/images.before" "$WORK/images.after"
+while read -r tag; do
+    ! docker image inspect "$tag" >/dev/null 2>&1
+done < <(jq -r '.temporary_image_tags | keys[]' "$INFRA_STATE_DIR/transaction.json")
+for name in web db valkey; do
+    docker inspect "$COMPOSE_PROJECT_NAME-$name" | jq -e '.[0].State.Running' >/dev/null
+done
+[[ $(psql_fixture 'SELECT payload FROM retained') == preserved ]]
+echo 'PASS automatic-name adoption and same-image update preserve active containers/images'
 echo "PASS Docker integration suite"
