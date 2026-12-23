@@ -32,6 +32,12 @@ phase() {
     log "$1"
 }
 compose() { "${COMPOSE[@]}" "$@"; }
+publish_services() {
+    # Fencing changes restart policy outside Compose's config hash. With an
+    # unchanged image/config, `up` may reuse that container and leave restart=no.
+    # Recreate only the services being published, from the pinned configuration.
+    compose up -d --no-deps --no-build --pull never --force-recreate --wait "$@"
+}
 service() {
     local ids
     ids=$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.service=$1")
@@ -210,9 +216,9 @@ recover() {
         PG_DATA:(.db.Config.Env[]|select(startswith("PGDATA="))|ltrimstr("PGDATA="))}' <<< "$old" | atomic "$STATE/active.json"
     load_active; pin_compose
     COMPOSE+=(-f "$STATE/pinned-compose.json")
-    compose up -d --no-deps --no-build --pull never --wait db valkey
+    publish_services db valkey
     phase publishing-recovery
-    compose up -d --no-deps --no-build --pull never --wait web
+    publish_services web
     cp "$journal" "$(jq -r .backup "$journal")/recovery.json"
     phase complete
     release_image_holds
@@ -393,10 +399,10 @@ main() {
     pin_compose
     COMPOSE+=(-f "$STATE/pinned-compose.json")
     phase switching
-    compose up -d --no-deps --no-build --pull never --wait db valkey
+    publish_services db valkey
     # Durable point of no automatic return, BEFORE anything can accept Web traffic.
     phase publishing
-    compose up -d --no-deps --no-build --pull never --wait web
+    publish_services web
     phase complete
     release_image_holds
     cp "$STATE/transaction.json" "$BACKUP/transaction.json"
