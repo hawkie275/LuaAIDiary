@@ -66,4 +66,41 @@ for project in luaaidiary isolated-other; do
         .value.container_name==($project+"-"+.key))' "$tmp/names.json" >/dev/null
 done
 ok 'explicit service names preserve standard names and isolate different projects'
+# Model Compose's unchanged-config reuse without contacting a Docker daemon.
+# Fencing modified only runtime policy, not the image or Compose config hash.
+(
+    declare -A policy=([web]=no [db]=no [valkey]=no)
+    compose() {
+        local recreate=no arg
+        printf '%s\n' "$@" > "$tmp/publish-args"
+        for arg in "$@"; do
+            [[ $arg != --force-recreate ]] || recreate=yes
+        done
+        for arg in "$@"; do
+            case "$arg" in
+                web|db|valkey)
+                    [[ $recreate != yes ]] || policy[$arg]=unless-stopped
+                    ;;
+            esac
+        done
+    }
+    compose up -d --no-deps --no-build --pull never --wait web
+    [[ ${policy[web]} == no ]]
+    publish_services db valkey
+    [[ ${policy[db]} == unless-stopped && ${policy[valkey]} == unless-stopped && ${policy[web]} == no ]]
+    publish_services web
+    [[ ${policy[web]} == unless-stopped ]]
+    printf '%s\n' up -d --no-deps --no-build --pull never --force-recreate --wait web > "$tmp/expected-publish-args"
+    cmp "$tmp/expected-publish-args" "$tmp/publish-args"
+)
+ok 'unchanged-image publication restores fenced policy and limits service scope'
+for entry in main recover; do
+    body=$(declare -f "$entry")
+    [[ $(grep -c 'publish_services db valkey' <<< "$body") == 1 ]]
+    [[ $(grep -c 'publish_services web' <<< "$body") == 1 ]]
+    ! grep -q 'compose up' <<< "$body"
+done
+ok 'update and explicit recovery both use fenced-policy-safe publication'
+reject bash -c 'source "$1"; compose() { return 42; }; publish_services web' _ "$ROOT/scripts/infra-update.sh"
+ok 'publication failure is not swallowed'
 echo "PASS $count unit checks"
